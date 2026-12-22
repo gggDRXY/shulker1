@@ -37,6 +37,8 @@ jobs:
           import net.fabricmc.api.ClientModInitializer;
           import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
           import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+          import net.minecraft.client.MinecraftClient;
           import net.minecraft.client.option.KeyBinding;
           import net.minecraft.client.util.InputUtil;
           import org.lwjgl.glfw.GLFW;
@@ -46,6 +48,12 @@ jobs:
               public void onInitializeClient() {
                   KeyBinding open = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                           "AutoShulker GUI", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, "AutoShulker"));
+                  HudRenderCallback.EVENT.register((ctx, tickCounter) -> {
+                      MinecraftClient mc = MinecraftClient.getInstance();
+                      if (mc.options.hudHidden) return;
+                      ctx.drawTextWithShadow(mc.textRenderer, Worker.status(), 4, 4,
+                              Config.INSTANCE.enabled ? 0xFF55FF55 : 0xFFFF5555);
+                  });
                   ClientTickEvents.END_CLIENT_TICK.register(mc -> {
                       while (open.wasPressed()) { Worker.stop(); mc.setScreen(new ConfigScreen()); }
                       Worker.tick(mc);
@@ -190,14 +198,31 @@ jobs:
 
               public static boolean isBreaking() { return state == State.BREAK; }
 
-              public static void startNow() { if (state == State.IDLE) set(State.FIND); }
+              public static void startNow() {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (mc.player == null) return;
+                  say(mc, "Start. Lista itemow: " + Config.INSTANCE.items);
+                  set(State.FIND);
+              }
+
+              public static String status() {
+                  Config c = Config.INSTANCE;
+                  String s = "AutoShulker: " + (c.enabled ? "WŁĄCZONY" : "WYŁĄCZONY");
+                  if (state != State.IDLE) return s + " | pracuje: " + state;
+                  if (c.enabled) s += " | start za " + Math.max(0, c.intervalSeconds - sinceRun / 20) + " s";
+                  return s;
+              }
+
+              private static void say(MinecraftClient mc, String msg) {
+                  mc.player.sendMessage(Text.literal("[AutoShulker] " + msg), false);
+              }
 
               public static void stop() { state = State.IDLE; sinceRun = 0; }
 
               private static void set(State s) { state = s; timeout = 200; wait = Math.max(1, Config.INSTANCE.delayTicks); }
 
               private static void fail(MinecraftClient mc, String msg) {
-                  mc.player.sendMessage(Text.literal("[AutoShulker] " + msg), false);
+                  say(mc, msg);
                   stop();
               }
 
@@ -215,7 +240,7 @@ jobs:
                   switch (state) {
                       case FIND -> {
                           if (mc.currentScreen != null) return;
-                          if (!hasItems(mc)) { stop(); return; }
+                          if (!hasItems(mc)) { fail(mc, "Nie masz w eq zadnego itemu z listy: " + cfg.items); return; }
                           int slot = -1;
                           for (int i = 0; i < 36; i++) if (isShulker(inv.getStack(i)) && hasRoom(inv.getStack(i))) { slot = i; break; }
                           if (slot < 0) { fail(mc, "Brak shulkera z wolnym miejscem"); return; }
@@ -272,7 +297,9 @@ jobs:
 
               // jesli cos zostalo, bierz kolejnego shulkera
               private static void next(MinecraftClient mc) {
-                  if (moved > 0 && hasItems(mc)) set(State.FIND); else stop();
+                  if (moved > 0 && hasItems(mc)) { set(State.FIND); return; }
+                  say(mc, moved > 0 ? "Gotowe" : "Nic nie przelozono");
+                  stop();
               }
 
               private static String id(ItemStack s) { return Registries.ITEM.getId(s.getItem()).toString(); }
