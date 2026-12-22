@@ -16,7 +16,7 @@ jobs:
           mkdir -p mod/.
           cat > mod/build.gradle <<'KONIEC_PLIKU'
           plugins { id 'fabric-loom' version '1.10-SNAPSHOT' }
-          version = '1.3.0'
+          version = '1.3.1'
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
               mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
@@ -232,7 +232,7 @@ jobs:
               private static int wait, timeout, sinceRun, moved;
               private static BlockPos pos;
               private static boolean paused, eating;
-              private static int eatTicks, shulkersBefore, sinceRepeat;
+              private static int eatTicks, shulkersBefore, sinceRepeat, shulkerSlot;
 
               public static boolean isBreaking() { return state == State.BREAK; }
 
@@ -319,8 +319,11 @@ jobs:
                       if (v > speed) { speed = v; best = i; }
                   }
                   if (best < 0) return;
-                  if (best > 8) mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, best, inv.selectedSlot, SlotActionType.SWAP, mc.player);
-                  else inv.selectedSlot = best;
+                  if (best > 8) {
+                      int target = (shulkerSlot + 1) % 9;
+                      mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, best, target, SlotActionType.SWAP, mc.player);
+                      inv.selectedSlot = target;
+                  } else inv.selectedSlot = best;
               }
 
               private static void set(State s) { state = s; timeout = 200; wait = Math.max(1, Config.INSTANCE.delayTicks); }
@@ -375,6 +378,7 @@ jobs:
                           wait = Math.max(20, cfg.delayTicks);
                       }
                       case PLACE -> {
+                          shulkerSlot = inv.selectedSlot;
                           pos = findSpot(mc);
                           if (pos == null) { fail(mc, "Nie ma gdzie postawic shulkera"); return; }
                           BlockPos below = pos.down();
@@ -412,11 +416,13 @@ jobs:
                           if (cfg.placeMode) { selectPickaxe(mc); set(State.BREAK); } else next(mc);
                       }
                       case BREAK -> {
+                          clearShulkerSlot(mc);
                           if (mc.world.getBlockState(pos).isAir()) { set(State.PICKUP); wait = 15; timeout = 400; return; }
                           mc.interactionManager.updateBlockBreakingProgress(pos, Direction.UP);
                           mc.player.swingHand(Hand.MAIN_HAND);
                       }
                       case PICKUP -> {
+                          clearShulkerSlot(mc);
                           if (!cfg.guardPickup || countShulkers(mc) >= shulkersBefore) { releaseWalk(mc); next(mc); return; }
                           walkToShulker(mc);
                       }
@@ -442,6 +448,14 @@ jobs:
                   click(mc, h, from, 1);
                   click(mc, h, to, 0);
                   if (!h.getCursorStack().isEmpty()) click(mc, h, from, 0);
+              }
+
+              // wyrzuca to, co wskoczylo w miejsce postawionego shulkera
+              private static void clearShulkerSlot(MinecraftClient mc) {
+                  ItemStack s = mc.player.getInventory().getStack(shulkerSlot);
+                  if (s.isEmpty() || isShulker(s) || s.isIn(ItemTags.PICKAXES)) return;
+                  // sloty hotbara w ekwipunku gracza to 36-44; przycisk 1 = caly stack
+                  mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, 36 + shulkerSlot, 1, SlotActionType.THROW, mc.player);
               }
 
               private static int countShulkers(MinecraftClient mc) {
@@ -546,7 +560,7 @@ jobs:
           mkdir -p mod/src/main/resources
           cat > mod/src/main/resources/fabric.mod.json <<'KONIEC_PLIKU'
           {
-            "schemaVersion": 1, "id": "autoshulker", "version": "1.3.0", "name": "Baritone Addon",
+            "schemaVersion": 1, "id": "autoshulker", "version": "1.3.1", "name": "Baritone Addon",
             "environment": "client",
             "entrypoints": { "client": ["pl.autoshulker.AutoShulker"] },
             "mixins": ["autoshulker.mixins.json"],
