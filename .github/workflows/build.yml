@@ -16,7 +16,7 @@ jobs:
           mkdir -p mod/.
           cat > mod/build.gradle <<'KONIEC_PLIKU'
           plugins { id 'fabric-loom' version '1.10-SNAPSHOT' }
-          version = '1.0.0'
+          version = '1.1.0'
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
               mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
@@ -28,7 +28,7 @@ jobs:
           mkdir -p mod/.
           cat > mod/settings.gradle <<'KONIEC_PLIKU'
           pluginManagement { repositories { maven { url 'https://maven.fabricmc.net/' }; gradlePluginPortal() } }
-          rootProject.name = 'autoshulker'
+          rootProject.name = 'baritone-addon'
           KONIEC_PLIKU
           mkdir -p mod/src/main/java/pl/autoshulker
           cat > mod/src/main/java/pl/autoshulker/AutoShulker.java <<'KONIEC_PLIKU'
@@ -47,7 +47,7 @@ jobs:
               @Override
               public void onInitializeClient() {
                   KeyBinding open = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                          "AutoShulker GUI", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, "AutoShulker"));
+                          "Baritone Addon GUI", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_K, "Baritone Addon"));
                   HudRenderCallback.EVENT.register((ctx, tickCounter) -> {
                       MinecraftClient mc = MinecraftClient.getInstance();
                       if (mc.options.hudHidden) return;
@@ -74,6 +74,10 @@ jobs:
               public int intervalSeconds = 300;
               public int delayTicks = 5;
               public boolean placeMode = true;
+              public String stopCommand = "#pause";
+              public String resumeCommand = "#resume";
+              public boolean autoEat = true;
+              public int eatAt = 14;
               public String items = "minecraft:cobblestone";
 
               private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("autoshulker.json");
@@ -112,9 +116,9 @@ jobs:
 
           public class ConfigScreen extends Screen {
               private final Config cfg = Config.INSTANCE;
-              private TextFieldWidget interval, delay, items;
+              private TextFieldWidget interval, delay, items, stopCmd, resumeCmd, eatAt;
 
-              public ConfigScreen() { super(Text.literal("AutoShulker")); }
+              public ConfigScreen() { super(Text.literal("Baritone Addon")); }
 
               @Override
               protected void init() {
@@ -132,11 +136,18 @@ jobs:
                   }).dimensions(x, 132, 145, 20).build());
                   addDrawableChild(ButtonWidget.builder(Text.literal("Wyczyść listę"), b -> items.setText(""))
                           .dimensions(x + 155, 132, 145, 20).build());
+                  stopCmd = field(x, 170, 145, cfg.stopCommand);
+                  resumeCmd = field(x + 155, 170, 145, cfg.resumeCommand);
+                  addDrawableChild(ButtonWidget.builder(eatText(), b -> { cfg.autoEat = !cfg.autoEat; b.setMessage(eatText()); })
+                          .dimensions(x, 196, 145, 20).build());
+                  eatAt = field(x + 155, 196, 145, String.valueOf(cfg.eatAt));
                   addDrawableChild(ButtonWidget.builder(Text.literal("Uruchom teraz"), b -> { close(); Worker.startNow(); })
-                          .dimensions(x, 160, 145, 20).build());
+                          .dimensions(x, 220, 145, 20).build());
                   addDrawableChild(ButtonWidget.builder(Text.literal("Zapisz"), b -> close())
-                          .dimensions(x + 155, 160, 145, 20).build());
+                          .dimensions(x + 155, 220, 145, 20).build());
               }
+
+              private Text eatText() { return Text.literal("Jedzenie: " + (cfg.autoEat ? "TAK (próg obok)" : "NIE")); }
 
               private TextFieldWidget field(int x, int y, int w, String value) {
                   TextFieldWidget f = new TextFieldWidget(textRenderer, x, y, w, 20, Text.empty());
@@ -157,6 +168,9 @@ jobs:
                   cfg.intervalSeconds = parse(interval.getText(), cfg.intervalSeconds);
                   cfg.delayTicks = parse(delay.getText(), cfg.delayTicks);
                   cfg.items = items.getText();
+                  cfg.stopCommand = stopCmd.getText();
+                  cfg.resumeCommand = resumeCmd.getText();
+                  cfg.eatAt = parse(eatAt.getText(), cfg.eatAt);
                   cfg.save();
                   super.close();
               }
@@ -169,6 +183,8 @@ jobs:
                   ctx.drawTextWithShadow(textRenderer, "Co ile sekund", x, 56, 0xAAAAAA);
                   ctx.drawTextWithShadow(textRenderer, "Opóźnienie (ticki)", x + 155, 56, 0xAAAAAA);
                   ctx.drawTextWithShadow(textRenderer, "Itemy (po przecinku)", x, 94, 0xAAAAAA);
+                  ctx.drawTextWithShadow(textRenderer, "Komenda stop", x, 158, 0xAAAAAA);
+                  ctx.drawTextWithShadow(textRenderer, "Komenda start", x + 155, 158, 0xAAAAAA);
               }
           }
           KONIEC_PLIKU
@@ -176,7 +192,9 @@ jobs:
           cat > mod/src/main/java/pl/autoshulker/Worker.java <<'KONIEC_PLIKU'
           package pl.autoshulker;
 
+          import net.minecraft.block.Blocks;
           import net.minecraft.block.ShulkerBoxBlock;
+          import net.minecraft.registry.tag.ItemTags;
           import net.minecraft.client.MinecraftClient;
           import net.minecraft.component.DataComponentTypes;
           import net.minecraft.component.type.ContainerComponent;
@@ -195,29 +213,95 @@ jobs:
               private static State state = State.IDLE;
               private static int wait, timeout, sinceRun, moved;
               private static BlockPos pos;
+              private static boolean paused, eating;
+              private static int eatTicks;
 
               public static boolean isBreaking() { return state == State.BREAK; }
 
               public static void startNow() {
                   MinecraftClient mc = MinecraftClient.getInstance();
-                  if (mc.player == null) return;
+                  if (mc.player == null || state != State.IDLE) return;
+                  if (eating) stop();
                   say(mc, "Start. Lista itemow: " + Config.INSTANCE.items);
                   set(State.FIND);
               }
 
               public static String status() {
                   Config c = Config.INSTANCE;
-                  String s = "AutoShulker: " + (c.enabled ? "WŁĄCZONY" : "WYŁĄCZONY");
+                  String s = "Baritone Addon: " + (c.enabled ? "WŁĄCZONY" : "WYŁĄCZONY");
                   if (state != State.IDLE) return s + " | pracuje: " + state;
                   if (c.enabled) s += " | start za " + Math.max(0, c.intervalSeconds - sinceRun / 20) + " s";
                   return s;
               }
 
               private static void say(MinecraftClient mc, String msg) {
-                  mc.player.sendMessage(Text.literal("[AutoShulker] " + msg), false);
+                  mc.player.sendMessage(Text.literal("[Baritone Addon] " + msg), false);
               }
 
-              public static void stop() { state = State.IDLE; sinceRun = 0; }
+              public static void stop() {
+                  state = State.IDLE;
+                  sinceRun = 0;
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  if (eating) { mc.options.useKey.setPressed(false); eating = false; }
+                  resume(mc);
+              }
+
+              private static void command(MinecraftClient mc, String cmd) {
+                  String c = cmd.trim();
+                  if (c.isEmpty() || mc.player == null) return;
+                  if (c.startsWith("/")) mc.player.networkHandler.sendChatCommand(c.substring(1));
+                  else mc.player.networkHandler.sendChatMessage(c);
+              }
+
+              private static void pause(MinecraftClient mc) {
+                  if (!paused) { command(mc, Config.INSTANCE.stopCommand); paused = true; }
+              }
+
+              private static void resume(MinecraftClient mc) {
+                  if (paused) { paused = false; command(mc, Config.INSTANCE.resumeCommand); }
+              }
+
+              // jedzenie z drugiej reki; zwraca true, dopoki trwa
+              private static boolean eat(MinecraftClient mc) {
+                  if (eating) {
+                      if (mc.player.isUsingItem() && ++eatTicks < 100) { mc.options.useKey.setPressed(true); return true; }
+                      if (!mc.player.isUsingItem() && eatTicks == 0) { // chwila na zatrzymanie Baritone
+                          if (--wait > 0) return true;
+                          mc.interactionManager.interactItem(mc.player, Hand.OFF_HAND);
+                          mc.options.useKey.setPressed(true);
+                          eatTicks = 1;
+                          return true;
+                      }
+                      mc.options.useKey.setPressed(false);
+                      eating = false;
+                      resume(mc);
+                      return false;
+                  }
+                  Config cfg = Config.INSTANCE;
+                  if (!cfg.enabled || !cfg.autoEat || mc.currentScreen != null) return false;
+                  if (mc.player.getHungerManager().getFoodLevel() > Math.min(cfg.eatAt, 19)) return false;
+                  if (mc.player.getOffHandStack().get(DataComponentTypes.FOOD) == null) return false;
+                  pause(mc);
+                  eating = true;
+                  eatTicks = 0;
+                  wait = 10;
+                  return true;
+              }
+
+              private static void selectPickaxe(MinecraftClient mc) {
+                  var inv = mc.player.getInventory();
+                  int best = -1;
+                  float speed = 0;
+                  for (int i = 0; i < 36; i++) {
+                      ItemStack s = inv.getStack(i);
+                      if (!s.isIn(ItemTags.PICKAXES)) continue;
+                      float v = s.getMiningSpeedMultiplier(Blocks.SHULKER_BOX.getDefaultState());
+                      if (v > speed) { speed = v; best = i; }
+                  }
+                  if (best < 0) return;
+                  if (best > 8) mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, best, inv.selectedSlot, SlotActionType.SWAP, mc.player);
+                  else inv.selectedSlot = best;
+              }
 
               private static void set(State s) { state = s; timeout = 200; wait = Math.max(1, Config.INSTANCE.delayTicks); }
 
@@ -230,6 +314,7 @@ jobs:
                   if (mc.player == null || mc.world == null || mc.interactionManager == null) { stop(); return; }
                   Config cfg = Config.INSTANCE;
                   if (state == State.IDLE) {
+                      if (eat(mc)) return;
                       if (cfg.enabled && ++sinceRun >= cfg.intervalSeconds * 20 && mc.currentScreen == null) set(State.FIND);
                       return;
                   }
@@ -253,7 +338,9 @@ jobs:
                               mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, slot, inv.selectedSlot, SlotActionType.SWAP, mc.player);
                           } else inv.selectedSlot = slot;
                           moved = 0;
+                          pause(mc);
                           set(cfg.placeMode ? State.PLACE : State.OPEN);
+                          wait = Math.max(20, cfg.delayTicks);
                       }
                       case PLACE -> {
                           pos = findSpot(mc);
@@ -289,7 +376,7 @@ jobs:
                       }
                       case CLOSE -> {
                           mc.player.closeHandledScreen();
-                          if (cfg.placeMode) set(State.BREAK); else next(mc);
+                          if (cfg.placeMode) { selectPickaxe(mc); set(State.BREAK); } else next(mc);
                       }
                       case BREAK -> {
                           if (mc.world.getBlockState(pos).isAir()) { set(State.PICKUP); wait = 30; return; }
@@ -381,7 +468,7 @@ jobs:
           mkdir -p mod/src/main/resources
           cat > mod/src/main/resources/fabric.mod.json <<'KONIEC_PLIKU'
           {
-            "schemaVersion": 1, "id": "autoshulker", "version": "1.0.0", "name": "AutoShulker",
+            "schemaVersion": 1, "id": "autoshulker", "version": "1.1.0", "name": "Baritone Addon",
             "environment": "client",
             "entrypoints": { "client": ["pl.autoshulker.AutoShulker"] },
             "mixins": ["autoshulker.mixins.json"],
