@@ -16,7 +16,7 @@ jobs:
           mkdir -p mod/.
           cat > mod/build.gradle <<'KONIEC_PLIKU'
           plugins { id 'fabric-loom' version '1.10-SNAPSHOT' }
-          version = '1.2.0'
+          version = '1.3.0'
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
               mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
@@ -79,6 +79,8 @@ jobs:
               public boolean autoEat = true;
               public int eatAt = 14;
               public boolean keepOne = true;
+              public String repeatCommand = "";
+              public int repeatMinutes = 5;
               public boolean guardPickup = true;
               public String items = "minecraft:cobblestone";
 
@@ -118,7 +120,7 @@ jobs:
 
           public class ConfigScreen extends Screen {
               private final Config cfg = Config.INSTANCE;
-              private TextFieldWidget interval, delay, items, stopCmd, resumeCmd, eatAt;
+              private TextFieldWidget interval, delay, items, stopCmd, resumeCmd, eatAt, repeatCmd, repeatMin;
 
               public ConfigScreen() { super(Text.literal("Baritone Addon")); }
 
@@ -129,8 +131,10 @@ jobs:
                           .dimensions(x, 30, 145, 20).build());
                   addDrawableChild(ButtonWidget.builder(modeText(), b -> { cfg.placeMode = !cfg.placeMode; b.setMessage(modeText()); })
                           .dimensions(x + 155, 30, 145, 20).build());
-                  interval = field(x, 68, 145, String.valueOf(cfg.intervalSeconds));
-                  delay = field(x + 155, 68, 145, String.valueOf(cfg.delayTicks));
+                  interval = field(x, 68, 72, String.valueOf(cfg.intervalSeconds));
+                  delay = field(x + 76, 68, 72, String.valueOf(cfg.delayTicks));
+                  repeatCmd = field(x + 152, 68, 72, cfg.repeatCommand);
+                  repeatMin = field(x + 228, 68, 72, String.valueOf(cfg.repeatMinutes));
                   items = field(x, 106, 300, cfg.items);
                   addDrawableChild(ButtonWidget.builder(Text.literal("Dodaj item z ręki"), b -> {
                       var s = client.player.getMainHandStack();
@@ -177,6 +181,8 @@ jobs:
                   cfg.intervalSeconds = parse(interval.getText(), cfg.intervalSeconds);
                   cfg.delayTicks = parse(delay.getText(), cfg.delayTicks);
                   cfg.items = items.getText();
+                  cfg.repeatCommand = repeatCmd.getText();
+                  cfg.repeatMinutes = parse(repeatMin.getText(), cfg.repeatMinutes);
                   cfg.stopCommand = stopCmd.getText();
                   cfg.resumeCommand = resumeCmd.getText();
                   cfg.eatAt = parse(eatAt.getText(), cfg.eatAt);
@@ -189,8 +195,10 @@ jobs:
                   super.render(ctx, mouseX, mouseY, delta);
                   int x = width / 2 - 150;
                   ctx.drawCenteredTextWithShadow(textRenderer, title, width / 2, 12, 0xFFFFFF);
-                  ctx.drawTextWithShadow(textRenderer, "Co ile sekund", x, 56, 0xAAAAAA);
-                  ctx.drawTextWithShadow(textRenderer, "Opóźnienie (ticki)", x + 155, 56, 0xAAAAAA);
+                  ctx.drawTextWithShadow(textRenderer, "Shulker (s)", x, 56, 0xAAAAAA);
+                  ctx.drawTextWithShadow(textRenderer, "Opóźnienie", x + 76, 56, 0xAAAAAA);
+                  ctx.drawTextWithShadow(textRenderer, "Komenda", x + 152, 56, 0xAAAAAA);
+                  ctx.drawTextWithShadow(textRenderer, "Co ile min", x + 228, 56, 0xAAAAAA);
                   ctx.drawTextWithShadow(textRenderer, "Itemy (po przecinku)", x, 94, 0xAAAAAA);
                   ctx.drawTextWithShadow(textRenderer, "Komenda stop", x, 158, 0xAAAAAA);
                   ctx.drawTextWithShadow(textRenderer, "Komenda start", x + 155, 158, 0xAAAAAA);
@@ -224,7 +232,7 @@ jobs:
               private static int wait, timeout, sinceRun, moved;
               private static BlockPos pos;
               private static boolean paused, eating;
-              private static int eatTicks, shulkersBefore;
+              private static int eatTicks, shulkersBefore, sinceRepeat;
 
               public static boolean isBreaking() { return state == State.BREAK; }
 
@@ -332,6 +340,12 @@ jobs:
                   Config cfg = Config.INSTANCE;
                   if (state == State.IDLE) {
                       if (eat(mc)) return;
+                      // komenda co X minut, np. /repair; czeka, az mod skonczy prace i jedzenie
+                      if (cfg.enabled && !cfg.repeatCommand.isBlank() && ++sinceRepeat >= cfg.repeatMinutes * 1200
+                              && mc.currentScreen == null) {
+                          command(mc, cfg.repeatCommand);
+                          sinceRepeat = 0;
+                      }
                       if (cfg.enabled && ++sinceRun >= cfg.intervalSeconds * 20 && mc.currentScreen == null) set(State.FIND);
                       return;
                   }
@@ -532,7 +546,7 @@ jobs:
           mkdir -p mod/src/main/resources
           cat > mod/src/main/resources/fabric.mod.json <<'KONIEC_PLIKU'
           {
-            "schemaVersion": 1, "id": "autoshulker", "version": "1.2.0", "name": "Baritone Addon",
+            "schemaVersion": 1, "id": "autoshulker", "version": "1.3.0", "name": "Baritone Addon",
             "environment": "client",
             "entrypoints": { "client": ["pl.autoshulker.AutoShulker"] },
             "mixins": ["autoshulker.mixins.json"],
