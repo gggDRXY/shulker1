@@ -16,7 +16,7 @@ jobs:
           mkdir -p mod/.
           cat > mod/build.gradle <<'KONIEC_PLIKU'
           plugins { id 'fabric-loom' version '1.10-SNAPSHOT' }
-          version = '1.1.0'
+          version = '1.2.0'
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
               mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
@@ -78,6 +78,8 @@ jobs:
               public String resumeCommand = "#resume";
               public boolean autoEat = true;
               public int eatAt = 14;
+              public boolean keepOne = true;
+              public boolean guardPickup = true;
               public String items = "minecraft:cobblestone";
 
               private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("autoshulker.json");
@@ -141,11 +143,18 @@ jobs:
                   addDrawableChild(ButtonWidget.builder(eatText(), b -> { cfg.autoEat = !cfg.autoEat; b.setMessage(eatText()); })
                           .dimensions(x, 196, 145, 20).build());
                   eatAt = field(x + 155, 196, 145, String.valueOf(cfg.eatAt));
-                  addDrawableChild(ButtonWidget.builder(Text.literal("Uruchom teraz"), b -> { close(); Worker.startNow(); })
-                          .dimensions(x, 220, 145, 20).build());
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Start teraz"), b -> { close(); Worker.startNow(); })
+                          .dimensions(x, 220, 72, 20).build());
                   addDrawableChild(ButtonWidget.builder(Text.literal("Zapisz"), b -> close())
-                          .dimensions(x + 155, 220, 145, 20).build());
+                          .dimensions(x + 76, 220, 72, 20).build());
+                  addDrawableChild(ButtonWidget.builder(keepText(), b -> { cfg.keepOne = !cfg.keepOne; b.setMessage(keepText()); })
+                          .dimensions(x + 152, 220, 72, 20).build());
+                  addDrawableChild(ButtonWidget.builder(guardText(), b -> { cfg.guardPickup = !cfg.guardPickup; b.setMessage(guardText()); })
+                          .dimensions(x + 228, 220, 72, 20).build());
               }
+
+              private Text keepText() { return Text.literal("Zostaw 1: " + (cfg.keepOne ? "TAK" : "NIE")); }
+              private Text guardText() { return Text.literal("Zbieraj: " + (cfg.guardPickup ? "TAK" : "NIE")); }
 
               private Text eatText() { return Text.literal("Jedzenie: " + (cfg.autoEat ? "TAK (próg obok)" : "NIE")); }
 
@@ -198,6 +207,7 @@ jobs:
           import net.minecraft.client.MinecraftClient;
           import net.minecraft.component.DataComponentTypes;
           import net.minecraft.component.type.ContainerComponent;
+          import net.minecraft.entity.ItemEntity;
           import net.minecraft.item.*;
           import net.minecraft.registry.Registries;
           import net.minecraft.screen.ScreenHandler;
@@ -214,7 +224,7 @@ jobs:
               private static int wait, timeout, sinceRun, moved;
               private static BlockPos pos;
               private static boolean paused, eating;
-              private static int eatTicks;
+              private static int eatTicks, shulkersBefore;
 
               public static boolean isBreaking() { return state == State.BREAK; }
 
@@ -239,9 +249,11 @@ jobs:
               }
 
               public static void stop() {
+                  State old = state;
                   state = State.IDLE;
                   sinceRun = 0;
                   MinecraftClient mc = MinecraftClient.getInstance();
+                  if (old == State.PICKUP) releaseWalk(mc);
                   if (eating) { mc.options.useKey.setPressed(false); eating = false; }
                   resume(mc);
               }
@@ -307,6 +319,11 @@ jobs:
 
               private static void fail(MinecraftClient mc, String msg) {
                   say(mc, msg);
+                  Config c = Config.INSTANCE;
+                  if (c.guardPickup && c.placeMode && state != State.FIND && countShulkers(mc) < shulkersBefore) {
+                      paused = false; // nie wznawiaj Baritone, dopoki shulker nie wroci
+                      say(mc, "Shulker nie wrocil do eq. Baritone zostaje zatrzymany.");
+                  }
                   stop();
               }
 
@@ -338,6 +355,7 @@ jobs:
                               mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, slot, inv.selectedSlot, SlotActionType.SWAP, mc.player);
                           } else inv.selectedSlot = slot;
                           moved = 0;
+                          shulkersBefore = countShulkers(mc);
                           pause(mc);
                           set(cfg.placeMode ? State.PLACE : State.OPEN);
                           wait = Math.max(20, cfg.delayTicks);
@@ -366,8 +384,9 @@ jobs:
                           if (!(h instanceof ShulkerBoxScreenHandler)) { fail(mc, "Shulker zostal zamkniety"); return; }
                           for (int i = 27; i < h.slots.size(); i++) {
                               ItemStack s = h.getSlot(i).getStack();
-                              if (s.isEmpty() || !cfg.wants(id(s)) || !fits(h, s)) continue;
-                              mc.interactionManager.clickSlot(h.syncId, i, 0, SlotActionType.QUICK_MOVE, mc.player);
+                              if (s.isEmpty() || !cfg.wants(id(s)) || !fits(h, s) || (cfg.keepOne && s.getCount() < 2)) continue;
+                              if (cfg.keepOne) moveAllButOne(mc, h, i);
+                              else mc.interactionManager.clickSlot(h.syncId, i, 0, SlotActionType.QUICK_MOVE, mc.player);
                               moved++;
                               set(State.MOVE);
                               return;
@@ -379,13 +398,58 @@ jobs:
                           if (cfg.placeMode) { selectPickaxe(mc); set(State.BREAK); } else next(mc);
                       }
                       case BREAK -> {
-                          if (mc.world.getBlockState(pos).isAir()) { set(State.PICKUP); wait = 30; return; }
+                          if (mc.world.getBlockState(pos).isAir()) { set(State.PICKUP); wait = 15; timeout = 400; return; }
                           mc.interactionManager.updateBlockBreakingProgress(pos, Direction.UP);
                           mc.player.swingHand(Hand.MAIN_HAND);
                       }
-                      case PICKUP -> next(mc);
+                      case PICKUP -> {
+                          if (!cfg.guardPickup || countShulkers(mc) >= shulkersBefore) { releaseWalk(mc); next(mc); return; }
+                          walkToShulker(mc);
+                      }
                       default -> {}
                   }
+              }
+
+              private static void click(MinecraftClient mc, ScreenHandler h, int slot, int button) {
+                  mc.interactionManager.clickSlot(h.syncId, slot, button, SlotActionType.PICKUP, mc.player);
+              }
+
+              // bierze stack, odklada 1 sztuke i reszte wklada do shulkera
+              private static void moveAllButOne(MinecraftClient mc, ScreenHandler h, int from) {
+                  ItemStack item = h.getSlot(from).getStack().copy();
+                  int to = -1;
+                  for (int i = 0; i < 27; i++) {
+                      ItemStack s = h.getSlot(i).getStack();
+                      if (s.isEmpty()) { if (to < 0) to = i; }
+                      else if (ItemStack.areItemsAndComponentsEqual(s, item) && s.getCount() < s.getMaxCount()) { to = i; break; }
+                  }
+                  if (to < 0) return;
+                  click(mc, h, from, 0);
+                  click(mc, h, from, 1);
+                  click(mc, h, to, 0);
+                  if (!h.getCursorStack().isEmpty()) click(mc, h, from, 0);
+              }
+
+              private static int countShulkers(MinecraftClient mc) {
+                  int n = 0;
+                  for (int i = 0; i < mc.player.getInventory().size(); i++)
+                      if (isShulker(mc.player.getInventory().getStack(i))) n++;
+                  return n;
+              }
+
+              private static void walkToShulker(MinecraftClient mc) {
+                  var drops = mc.world.getEntitiesByClass(ItemEntity.class, new Box(pos).expand(8), e -> isShulker(e.getStack()));
+                  if (drops.isEmpty()) { releaseWalk(mc); return; }
+                  ItemEntity e = drops.get(0);
+                  double dx = e.getX() - mc.player.getX(), dz = e.getZ() - mc.player.getZ();
+                  mc.player.setYaw((float) Math.toDegrees(Math.atan2(dz, dx)) - 90f);
+                  mc.options.forwardKey.setPressed(true);
+                  mc.options.jumpKey.setPressed(mc.player.horizontalCollision);
+              }
+
+              private static void releaseWalk(MinecraftClient mc) {
+                  mc.options.forwardKey.setPressed(false);
+                  mc.options.jumpKey.setPressed(false);
               }
 
               // jesli cos zostalo, bierz kolejnego shulkera
@@ -404,7 +468,7 @@ jobs:
               private static boolean hasItems(MinecraftClient mc) {
                   for (int i = 0; i < 36; i++) {
                       ItemStack s = mc.player.getInventory().getStack(i);
-                      if (!s.isEmpty() && Config.INSTANCE.wants(id(s))) return true;
+                      if (!s.isEmpty() && s.getCount() > (Config.INSTANCE.keepOne ? 1 : 0) && Config.INSTANCE.wants(id(s))) return true;
                   }
                   return false;
               }
@@ -468,7 +532,7 @@ jobs:
           mkdir -p mod/src/main/resources
           cat > mod/src/main/resources/fabric.mod.json <<'KONIEC_PLIKU'
           {
-            "schemaVersion": 1, "id": "autoshulker", "version": "1.1.0", "name": "Baritone Addon",
+            "schemaVersion": 1, "id": "autoshulker", "version": "1.2.0", "name": "Baritone Addon",
             "environment": "client",
             "entrypoints": { "client": ["pl.autoshulker.AutoShulker"] },
             "mixins": ["autoshulker.mixins.json"],
