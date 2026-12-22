@@ -233,7 +233,12 @@ jobs:
                       if (cfg.enabled && ++sinceRun >= cfg.intervalSeconds * 20 && mc.currentScreen == null) set(State.FIND);
                       return;
                   }
-                  if (--timeout <= 0) { fail(mc, "Przekroczony czas na etapie " + state); return; }
+                  if (--timeout <= 0) {
+                      String why = state == State.OPEN && cfg.placeMode ? "Gra nie pozwolila postawic shulkera na " + pos.toShortString()
+                              : "Przekroczony czas na etapie " + state;
+                      fail(mc, why);
+                      return;
+                  }
                   if (wait > 0) { wait--; return; }
                   var inv = mc.player.getInventory();
 
@@ -256,6 +261,7 @@ jobs:
                           BlockPos below = pos.down();
                           Vec3d hit = Vec3d.ofCenter(below).add(0, 0.5, 0);
                           mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, new BlockHitResult(hit, Direction.UP, below, false));
+                          say(mc, "Stawiam shulkera na " + pos.toShortString());
                           set(State.OPEN);
                       }
                       case OPEN -> {
@@ -335,8 +341,12 @@ jobs:
               }
 
               private static BlockPos findSpot(MinecraftClient mc) {
-                  for (Direction d : Direction.Type.HORIZONTAL) {
-                      BlockPos p = mc.player.getBlockPos().offset(d);
+                  BlockPos base = mc.player.getBlockPos();
+                  // najpierw boki, potem po skosie; nigdy w miejscu, gdzie stoi gracz
+                  int[][] offsets = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+                  for (int[] o : offsets) {
+                      BlockPos p = base.add(o[0], 0, o[1]);
+                      if (mc.player.getBoundingBox().intersects(new Box(p))) continue;
                       if (mc.world.getBlockState(p).isReplaceable() && mc.world.getBlockState(p.up()).isAir()
                               && mc.world.getBlockState(p.down()).isSideSolidFullSquare(mc.world, p.down(), Direction.UP)) return p;
                   }
