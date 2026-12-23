@@ -16,7 +16,7 @@ jobs:
           mkdir -p mod/.
           cat > mod/build.gradle <<'KONIEC_PLIKU'
           plugins { id 'fabric-loom' version '1.10-SNAPSHOT' }
-          version = '1.3.1'
+          version = '1.3.2'
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
               mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
@@ -231,6 +231,7 @@ jobs:
               private static State state = State.IDLE;
               private static int wait, timeout, sinceRun, moved;
               private static BlockPos pos;
+              private static Item lastFood;
               private static boolean paused, eating;
               private static int eatTicks, shulkersBefore, sinceRepeat, shulkerSlot;
 
@@ -299,6 +300,7 @@ jobs:
                   }
                   Config cfg = Config.INSTANCE;
                   if (!cfg.enabled || !cfg.autoEat || mc.currentScreen != null) return false;
+                  refillFood(mc);
                   if (mc.player.getHungerManager().getFoodLevel() > Math.min(cfg.eatAt, 19)) return false;
                   if (mc.player.getOffHandStack().get(DataComponentTypes.FOOD) == null) return false;
                   pause(mc);
@@ -306,6 +308,22 @@ jobs:
                   eatTicks = 0;
                   wait = 10;
                   return true;
+              }
+
+              // jak w drugiej rece zabraknie, przeklada z eq to samo jedzenie
+              private static void refillFood(MinecraftClient mc) {
+                  ItemStack off = mc.player.getOffHandStack();
+                  if (!off.isEmpty()) {
+                      if (off.get(DataComponentTypes.FOOD) != null) lastFood = off.getItem();
+                      return;
+                  }
+                  if (lastFood == null) return;
+                  for (int i = 0; i < 36; i++) {
+                      if (!mc.player.getInventory().getStack(i).isOf(lastFood)) continue;
+                      // hotbar 0-8 to sloty 36-44; przycisk 40 = druga reka
+                      mc.interactionManager.clickSlot(mc.player.playerScreenHandler.syncId, i < 9 ? 36 + i : i, 40, SlotActionType.SWAP, mc.player);
+                      return;
+                  }
               }
 
               private static void selectPickaxe(MinecraftClient mc) {
@@ -560,7 +578,7 @@ jobs:
           mkdir -p mod/src/main/resources
           cat > mod/src/main/resources/fabric.mod.json <<'KONIEC_PLIKU'
           {
-            "schemaVersion": 1, "id": "autoshulker", "version": "1.3.1", "name": "Baritone Addon",
+            "schemaVersion": 1, "id": "autoshulker", "version": "1.3.2", "name": "Baritone Addon",
             "environment": "client",
             "entrypoints": { "client": ["pl.autoshulker.AutoShulker"] },
             "mixins": ["autoshulker.mixins.json"],
